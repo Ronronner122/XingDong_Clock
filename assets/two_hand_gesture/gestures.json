@@ -1,0 +1,72 @@
+[
+  {
+    "id": "letter_l",
+    "name": "字母L",
+    "image": "01_letter_l.jpg"
+  },
+  {
+    "id": "letter_o",
+    "name": "字母O",
+    "image": "02_letter_o.jpg"
+  },
+  {
+    "id": "letter_v",
+    "name": "字母V",
+    "image": "03_letter_v.jpg"
+  },
+  {
+    "id": "letter_e",
+    "name": "字母E",
+    "image": "04_letter_e.jpg"
+  },
+  {
+    "id": "infinity",
+    "name": "无限符号",
+    "image": "05_infinity.jpg"
+  },
+  {
+    "id": "heart_inverted",
+    "name": "倒扣爱心",
+    "image": "06_heart_inverted.jpg"
+  },
+  {
+    "id": "heart",
+    "name": "经典比心",
+    "image": "07_heart.jpg"
+  },
+  {
+    "id": "heart_finger",
+    "name": "指尖比心",
+    "image": "08_heart_finger.jpg"
+  },
+  {
+    "id": "heart_fancy",
+    "name": "花式比心",
+    "image": "09_heart_fancy.jpg"
+  },
+  {
+    "id": "inverted_v",
+    "name": "双手倒V",
+    "image": "10_inverted_v.jpg"
+  },
+  {
+    "id": "roof",
+    "name": "小屋顶",
+    "image": "11_roof.jpg"
+  },
+  {
+    "id": "finger_heart",
+    "name": "双手指尖爱心",
+    "image": "12_finger_heart.jpg"
+  },
+  {
+    "id": "stacked_hands",
+    "name": "双手叠放",
+    "image": "13_stacked_hands.jpg"
+  },
+  {
+    "id": "finger_gun",
+    "name": "双手比枪",
+    "image": "14_finger_gun.jpg"
+  }
+]
