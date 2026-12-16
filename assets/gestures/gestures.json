@@ -1,0 +1,62 @@
+[
+  {
+    "id": "hand_0",
+    "name": "握拳",
+    "label": "digit_0",
+    "image": "digit_0.png"
+  },
+  {
+    "id": "hand_1",
+    "name": "伸出食指",
+    "label": "digit_1",
+    "image": "digit_1.png"
+  },
+  {
+    "id": "hand_2",
+    "name": "食指和中指伸直",
+    "label": "digit_2",
+    "image": "digit_2.png"
+  },
+  {
+    "id": "hand_3",
+    "name": "食指、中指和无名指伸直",
+    "label": "digit_3",
+    "image": "digit_3.png"
+  },
+  {
+    "id": "hand_4",
+    "name": "收起拇指，伸出其余四指",
+    "label": "digit_4",
+    "image": "digit_4.png"
+  },
+  {
+    "id": "hand_5",
+    "name": "五指张开",
+    "label": "digit_5",
+    "image": "digit_5.png"
+  },
+  {
+    "id": "hand_6",
+    "name": "伸出拇指和小指",
+    "label": "digit_6",
+    "image": "digit_6.png"
+  },
+  {
+    "id": "hand_7",
+    "name": "拇指、食指和中指指尖捏拢",
+    "label": "digit_7",
+    "image": "digit_7.png"
+  },
+  {
+    "id": "hand_8",
+    "name": "伸出拇指和食指",
+    "label": "digit_8",
+    "image": "digit_8.png"
+  },
+  {
+    "id": "hand_9",
+    "name": "食指弯成钩，其余收拢",
+    "label": "digit_9",
+    "image": "digit_9.png"
+  }
+]

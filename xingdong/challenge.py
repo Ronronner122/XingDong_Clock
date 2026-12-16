@@ -1,8 +1,12 @@
-"""将 A 模块识别结果转换为挑战状态。所有界面更新留在 Tk 主线程。"""
+"""将识别结果转换为挑战状态。所有界面更新留在 Tk 主线程。"""
 
 from concurrent.futures import Future
 from threading import Thread
 from time import monotonic
+from .gesture_stream import GestureStream
+
+from .gesture_tasks import GestureTask, pick_card
+from .settings import POSE, DIGITS, PICTURE, validate_mode
 
 
 STAGE_TEXT = {
@@ -36,7 +40,7 @@ def background_call(function):
 
 
 class DemoCounter:
-    """模拟入口使用与 A 模块相同的结果字段。"""
+    """模拟入口与真实识别器使用相同的结果字段。"""
 
     def start(self, target_count):
         self.target = target_count
@@ -66,16 +70,48 @@ class DemoCounter:
         return True
 
 
+class DemoGesture:
+    """按识别器的 5 帧稳定规则模拟一次按钮输入。"""
+
+    def start(self):
+        from gesture_recognition.gesture_recognizer import Stability
+
+        self.running = True
+        self.events = []
+        self.filter = Stability()
+        return True
+
+    def show(self, digit):
+        from gesture_recognition.gesture_recognizer import UNKNOWN
+
+        raw = UNKNOWN if digit is None else digit
+        for _ in range(5):
+            self.events.append((self.filter.update(raw), digit is None))
+
+    def get_result(self):
+        events, self.events = self.events, []
+        return dict(events=events, running=self.running, camera_open=False, frame=None, error=None)
+
+    def stop(self):
+        self.running = False
+        return True
+
+
 def load_pose_counter(camera_index):
     from pose_recognition.pose_counter import PoseCounter
 
     return PoseCounter(camera_index=camera_index)
 
 
+def load_gesture_counter(camera_index):
+    return GestureStream(camera_index)
+
+
 class Challenge:
     """一轮挑战持有一个计数对象。旧轮次结束释放后，才允许开始下一轮。"""
 
-    def __init__(self, factory, target, demo=False, launch=background_call):
+    def __init__(self, factory, target, demo=False, launch=background_call, *,
+                 mode=POSE, sequence=None, card_picker=pick_card):
         self.target = target
         self.demo = demo
         self.count = 0
@@ -88,13 +124,27 @@ class Challenge:
         self._launch = launch
         self._deadline = monotonic() + 15
         self._cleanup = None
+        self.mode = validate_mode(mode)
+        self.task = None
+        self._startup = None
+        try:
+            if mode == DIGITS:
+                self.task = GestureTask(sequence=sequence)
+            elif mode == PICTURE:
+                self.task = GestureTask(card=card_picker())
+        except (OSError, ValueError, ImportError) as exc:
+            self.finish("error", str(exc))
+            return
+        if self.task:
+            self.target = self.task.target
         self._startup = launch(lambda: self._start(factory))
 
     def _start(self, factory):
         counter = factory()
         # start() 发生异常时也要保留对象，以便尝试回收已开启的资源。
         try:
-            return counter, counter.start(self.target), None
+            started = counter.start(self.target) if self.mode == POSE else counter.start()
+            return counter, started is not False, None
         except Exception as error:
             return counter, False, str(error)
 
@@ -118,13 +168,22 @@ class Challenge:
             self.frame = None
 
     def simulate_rep(self):
-        if self.demo and self._counter is not None and self.outcome is None:
+        if self.demo and not self.task and self._counter is not None and self.outcome is None:
             self._counter.increment()
+
+    def simulate_digit(self, digit):
+        if self.demo and self.task and self._counter is not None and self.outcome is None:
+            self._counter.show(digit)
+            self.tick()
 
     def retry_cleanup(self):
         if self.cleanup_error and self._counter is not None:
             self.cleanup_error = False
-            self._cleanup = self._launch(self._counter.stop)
+            if self._cleanup is None:
+                self._begin_cleanup()
+            else:
+                # 旧 stop 尚未返回，继续等它，不能并行调用两次。
+                self._release_deadline = monotonic() + 7
 
     def _check_startup(self):
         if self._startup is None:
@@ -143,12 +202,18 @@ class Challenge:
             message = ERROR_TEXT["START_FAILED"]
             self.finish("error", f"{message}\n{details}" if details else message)
 
+    def _begin_cleanup(self):
+        self._release_deadline = monotonic() + 7
+        self._cleanup = self._launch(self._counter.stop)
+
     def _check_cleanup(self):
         if self._startup is not None or self._counter is None or self.cleanup_error:
             return
         if self._cleanup is None:
-            self._cleanup = self._launch(self._counter.stop)
+            self._begin_cleanup()
         if not self._cleanup.done():
+            if monotonic() >= self._release_deadline:
+                self.cleanup_error = True
             return
         try:
             released = self._cleanup.result()
@@ -168,22 +233,35 @@ class Challenge:
         if self._counter is None:
             return
         try:
-            result = self._counter.get_result()
+            self._read_result(self._counter.get_result())
         except Exception as error:
             self.finish("error", f"读取识别状态失败。\n{error}")
-            return
 
-        self.count = result["count"]
-        if result["error"]:
-            error_code = result["error"]
+    def _read_result(self, result):
+        if result.get("error"):
+            error_code = str(result["error"])
             self.finish("error", ERROR_TEXT.get(error_code, f"识别出错。\n{error_code}"))
-        elif result["completed"] and self.count >= self.target:
-            self.finish("completed")
-        elif not result["running"]:
+            return
+        if not self.task:
+            self.count = result["count"]
+            if result["completed"] and self.count >= self.target:
+                self.finish("completed")
+                return
+        if not result["running"]:
             self.finish("error", ERROR_TEXT["ENDED_EARLY"])
-        elif not self.demo and (not result["camera_open"] or result["frame"] is None):
+            return
+        if not self.demo and (not result["camera_open"] or result["frame"] is None):
             if monotonic() >= self._deadline:
                 self.finish("error", ERROR_TEXT["CAMERA_TIMEOUT"])
+            return
+        self._deadline = monotonic() + 15
+        self.frame = result.get("frame")
+        if self.task:
+            for observation, no_hand in result["events"]:
+                self.task.consume(observation, no_hand)
+            self.count = self.task.current_index
+            self.prompt = self.task.prompt
+            if self.task.complete:
+                self.finish("completed")
         else:
-            self.frame = result["frame"]
             self.prompt = STAGE_TEXT.get(result["stage"], "请根据动作提示操作")

@@ -1,4 +1,4 @@
-# 交接环境为 Windows 64 位 + Python 3.11.9。
+# Windows 64 位，Python 3.11 或 3.12。
 mediapipe==0.10.21
 opencv-contrib-python==4.11.0.86
 numpy==1.26.4

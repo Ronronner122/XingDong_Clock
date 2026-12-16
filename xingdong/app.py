@@ -7,9 +7,12 @@ import tkinter as tk
 from tkinter import ttk
 
 from .artwork import AccentMark, DisplayText, Illustration
-from .challenge import Challenge, DemoCounter, ERROR_TEXT, load_pose_counter
-from .settings import SettingsStore, settings_path, validate_alarm
-from .sound import AlarmSound
+from .challenge import (
+    Challenge, DemoCounter, DemoGesture, ERROR_TEXT, load_pose_counter, load_gesture_counter,
+)
+from .gesture_tasks import MANIFEST, hand_hint
+from .settings import MODES, POSE, DIGITS, PICTURE, SettingsStore, settings_path, validate_alarm
+from .sound import AlarmSound, DEFAULT_TONE, TONES
 
 
 PAPER = "#fff5e4"
@@ -36,6 +39,7 @@ class AlarmApp:
         self.root = root
         self.demo = demo
         self.factory = factory or (DemoCounter if demo else lambda: load_pose_counter(camera_index))
+        self.gesture_factory = DemoGesture if demo else lambda: load_gesture_counter(camera_index)
         self.sound = sound or AlarmSound(root)
         self.store = store or SettingsStore(settings_path(demo))
         self.settings, startup_note = self.store.load()
@@ -44,10 +48,11 @@ class AlarmApp:
         self.close_deadline = None
         self.shown_outcome = None
         self.ringing = False
+        self.preview_after = None
         self.editing_alarm_id = None
         self._next_tick = None
 
-        root.title("醒动 · 动作解锁闹钟")
+        root.title("醒动 2.0 · 动作解锁闹钟")
         width = max(860, min(1110, root.winfo_screenwidth() - 70))
         height = max(600, min(702, root.winfo_screenheight() - 110))
         root.geometry(f"{width}x{height}")
@@ -124,7 +129,7 @@ class AlarmApp:
         mark.create_line(5, 19, 27, 19, fill=WHITE, width=1)
         mark.create_line(16, 6, 16, 9, fill=WHITE, width=1)
         self._label(header, "醒动", 17, bold=True).pack(side="left")
-        self._label(header, "动作解锁闹钟", 9, MUTED).pack(side="left", padx=(10, 0))
+
 
         self.nav_buttons = {}
         self.mode_text = tk.StringVar()
@@ -168,9 +173,12 @@ class AlarmApp:
     def _open_navigation(self, key):
         if self.session is not None and not self.session.can_leave:
             return
+        self._stop_preview()
         self.session = None
         self._refresh_schedule()
         self._select_page(key)
+        if key != "alarms" and self.note.get().startswith("正在修改 "):
+            self.note.set("")
 
     def _build_home(self):
         page = self._page("home")
@@ -189,7 +197,7 @@ class AlarmApp:
         self.date_text = tk.StringVar()
         self._label(left, size=11, color=MUTED, bg=WHITE,
                     textvariable=self.date_text).pack(anchor="w", pady=(2, 5))
-        self._label(left, "到点响铃，完成动作后自动停铃。", 10, MUTED, WHITE).pack(anchor="w")
+        self._label(left, "举手、比数字或模仿手势，选一种方式醒来。", 10, MUTED, WHITE, wraplength=340).pack(anchor="w")
         actions = tk.Frame(left, bg=WHITE)
         actions.pack(anchor="w", pady=(13, 0))
         self._button(actions, "设置闹钟  →", self._show_settings, "orange").pack(side="left")
@@ -241,37 +249,119 @@ class AlarmApp:
         form = self._panel(body, PEACH, padx=17, pady=11)
         form.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
         self.form_title = tk.StringVar(value="新增闹钟")
-        self._label(form, size=16, bg=PEACH, bold=True,
-                    textvariable=self.form_title).pack(anchor="w", pady=(0, 7))
+        form_header = tk.Frame(form, bg=PEACH)
+        form_header.pack(fill="x", pady=(0, 7))
+        self._label(form_header, size=16, bg=PEACH, bold=True,
+                    textvariable=self.form_title).pack(side="left")
+        self._label(form_header, "解锁模式", 9, MUTED, PEACH).pack(side="right")
         self.time_value = tk.StringVar(value=self.settings.time_text)
         self.count_value = tk.StringVar(value=str(self.settings.target_count))
 
+        self.challenge_mode = tk.StringVar(value=self.settings.challenge_mode)
+        self.mode_buttons = {}
+        modes = tk.Frame(form, bg=PEACH)
+        modes.pack(fill="x", pady=(2, 8))
+        for index, (key, title) in enumerate(MODES.items()):
+            modes.columnconfigure(index, weight=1, uniform="mode")
+            button = self._button(modes, title, lambda k=key: self._set_mode(k))
+            button.configure(padx=1, pady=6, font=(FONT, 10, "bold"))
+            button.grid(row=0, column=index, sticky="ew", padx=(0, 3))
+            self.mode_buttons[key] = button
+
         fields = tk.Frame(form, bg=PEACH)
-        fields.pack(fill="x", pady=(0, 10))
+        fields.pack(fill="x", pady=(0, 7))
         fields.columnconfigure(0, weight=4)
         fields.columnconfigure(1, weight=3)
         self._label(fields, "响铃时间", bg=PEACH, bold=True).grid(row=0, column=0, sticky="w")
-        self._label(fields, "次数", bg=PEACH, bold=True).grid(row=0, column=1, sticky="w")
+        self._label(fields, "目标", bg=PEACH, bold=True).grid(row=0, column=1, sticky="w")
         self._entry(fields, self.time_value, 6).grid(row=1, column=0, sticky="w", pady=(4, 0))
-        self._entry(fields, self.count_value, 3).grid(row=1, column=1, sticky="w", pady=(4, 0))
-        self._label(form, "时间用 24 小时制。\n等待响铃时，请保持程序运行、电脑唤醒。",
-                    9, INK, PEACH).pack(anchor="w", pady=(0, 7))
+        self.count_input = self._entry(fields, self.count_value, 3)
+        self.count_input.grid(row=1, column=1, sticky="w", pady=(4, 0))
+        self.fixed_goal = self._label(fields, bg=PEACH, size=12, bold=True)
+        self.fixed_goal.grid(row=1, column=1, sticky="w")
+        self.mode_hint = tk.StringVar()
+        self._label(form, textvariable=self.mode_hint, size=9, bg=PEACH,
+                    wraplength=260).pack(anchor="w", pady=(0, 8))
+        self._set_mode(self.challenge_mode.get())
+
+        sounds = tk.Frame(form, bg=PEACH)
+        sounds.pack(fill="x", pady=(0, 11))
+        self._label(sounds, "铃声", bg=PEACH, bold=True).pack(side="left", padx=(0, 8))
+        self.listen_button = self._button(sounds, "试听", self._toggle_preview, "lime")
+        self.listen_button.configure(padx=10, pady=4, font=(FONT, 10, "bold"))
+        self.listen_button.pack(side="right", padx=(8, 0))
+        style = ttk.Style(self.root)
+        style.configure("Tone.TCombobox", padding=(7, 5), arrowcolor=INK, arrowsize=14,
+                        background=WHITE, bordercolor=BORDER, lightcolor=WHITE, darkcolor=WHITE)
+        style.map("Tone.TCombobox", fieldbackground=[("readonly", WHITE)],
+                  selectbackground=[("readonly", WHITE)], selectforeground=[("readonly", INK)])
+        self.tone_menu = ttk.Combobox(
+            sounds, state="readonly", style="Tone.TCombobox", font=(FONT, 10),
+            width=8, values=[name for name, _ in TONES.values()],
+        )
+        self.tone_menu.pack(side="left", fill="x", expand=True)
+        self.tone_menu.set(TONES[self.settings.ringtone][0])
+        self.tone_menu.bind("<<ComboboxSelected>>", self._stop_preview)
 
         actions = tk.Frame(form, bg=PEACH)
         actions.pack(anchor="w")
         self.save_button = self._button(actions, "添加闹钟", self._schedule, "ink")
         self.save_button.pack(side="left")
         self._button(actions, "立即试响", self._trial).pack(side="left", padx=(7, 0))
-        self.cancel_edit_button = self._button(form, "放弃修改", self._cancel_edit)
+        self.cancel_edit_button = self._button(actions, "放弃", self._cancel_edit)
+        for button in actions.winfo_children():
+            button.configure(padx=7, font=(FONT, 10, "bold"))
 
         Illustration(form, "alarms", bg=PEACH).pack(side="bottom", fill="both", expand=True, pady=(5, 0))
+
+    def _selected_tone(self):
+        index = self.tone_menu.current()
+        return tuple(TONES)[index] if index >= 0 else DEFAULT_TONE
+
+    def _toggle_preview(self):
+        if self.preview_after is not None:
+            self._stop_preview()
+            return
+        if self.ringing or (self.session is not None and not self.session.can_leave):
+            return
+        warning = self.sound.start(self._selected_tone())
+        if warning:
+            self.note.set(warning)
+        self.listen_button.configure(text="停止")
+        self.preview_after = self.root.after(8000, self._stop_preview)
+
+    def _stop_preview(self, _event=None):
+        # 正式响铃前撤销试听定时器，避免它随后误停闹钟。
+        if self.preview_after is not None:
+            self.root.after_cancel(self.preview_after)
+            self.preview_after = None
+            self.sound.stop()
+            self.listen_button.configure(text="试听")
+
+    def _set_mode(self, mode):
+        self.challenge_mode.set(mode)
+        for key, button in self.mode_buttons.items():
+            button.configure(bg=LIME if key == mode else WHITE,
+                             highlightbackground=INK if key == mode else BORDER)
+        if mode == POSE:
+            self.fixed_goal.grid_remove()
+            self.count_input.grid()
+        else:
+            self.count_input.grid_remove()
+            self.fixed_goal.configure(text="随机 6 位" if mode == DIGITS else "随机 1 张")
+            self.fixed_goal.grid()
+        self.mode_hint.set({
+            POSE: "举手再放下算 1 次，可设置 1 至 99 次。",
+            DIGITS: "按顺序比数字，遇到重复数字先移开手。",
+            PICTURE: "响铃后抽一张图，照着摆出单手手势。",
+        }[mode])
 
     def _build_alarm_list(self, parent):
         actions = tk.Frame(parent, bg=WHITE)
         actions.pack(side="bottom", fill="x", pady=(9, 0))
-        self.edit_button = self._button(actions, "修改选中", self._edit_selected)
+        self.edit_button = self._button(actions, "修改闹钟", self._edit_selected)
         self.edit_button.pack(side="left")
-        self.cancel_alarm_button = self._button(actions, "取消选中", self._cancel_selected)
+        self.cancel_alarm_button = self._button(actions, "删除闹钟", self._cancel_selected)
         self.cancel_alarm_button.pack(side="left", padx=(7, 0))
 
         area = self._panel(parent, WHITE)
@@ -296,13 +386,15 @@ class AlarmApp:
             lightcolor=BORDER, darkcolor=BORDER, arrowcolor=INK,
         )
         self.alarm_list = ttk.Treeview(
-            area, columns=("due", "target"), show="headings", style="Alarm.Treeview",
+            area, columns=("due", "target", "ringtone"), show="headings", style="Alarm.Treeview",
             selectmode="browse", height=3,
         )
         self.alarm_list.heading("due", text="响铃时间", anchor="w")
-        self.alarm_list.heading("target", text="目标次数", anchor="center")
-        self.alarm_list.column("due", width=165, minwidth=125)
-        self.alarm_list.column("target", width=92, minwidth=75, stretch=False, anchor="center")
+        self.alarm_list.heading("target", text="解锁目标", anchor="center")
+        self.alarm_list.heading("ringtone", text="铃声", anchor="center")
+        self.alarm_list.column("due", width=170, minwidth=125)
+        self.alarm_list.column("target", width=118, minwidth=98, anchor="center")
+        self.alarm_list.column("ringtone", width=94, minwidth=80, anchor="center")
         self.alarm_list.tag_configure("even", background=PAPER)
         self.alarm_list.tag_configure("odd", background=WHITE)
         scrollbar = ttk.Scrollbar(
@@ -325,9 +417,22 @@ class AlarmApp:
     def _build_guide(self):
         page = self._page("guide")
         self._page_heading(page, "Move Guide", "动作指南")
+        row = tk.Frame(page, bg=PAPER)
+        row.pack(fill="x", pady=(0, 8))
+        self.guide_buttons = []
+        for n, text in enumerate(("双手举起", "单手数字与图片")):
+            button = self._button(row, text, lambda i=n: self._switch_guide(i))
+            button.configure(pady=4)
+            button.pack(side="left", padx=(0, 7))
+            self.guide_buttons.append(button)
+        self._label(row, "数字、图片模式均只需一只手", 9, MUTED).pack(side="right")
+        guide = tk.Frame(page, bg=PAPER)
+        guide.pack(fill="both", expand=True)
+        guide.columnconfigure(0, weight=1)
+        guide.rowconfigure(0, weight=1)
 
-        body = tk.Frame(page, bg=PAPER)
-        body.pack(fill="both", expand=True)
+        body = tk.Frame(guide, bg=PAPER)
+        body.grid(row=0, column=0, sticky="nsew")
         body.columnconfigure(0, weight=4, uniform="guide")
         body.columnconfigure(1, weight=7, uniform="guide")
         body.rowconfigure(0, weight=1)
@@ -355,10 +460,40 @@ class AlarmApp:
             self._label(content, title, 13, bg=color, bold=True).pack(anchor="w")
             self._label(content, description, 9, bg=color, wraplength=190).pack(anchor="w")
 
+        reference = tk.Frame(guide, bg=PAPER)
+        reference.grid(row=0, column=0, sticky="nsew")
+        self.guides = [body, reference]
+        self.guide_photos = []
+        for number in range(10):
+            r, c = divmod(number, 5)
+            reference.columnconfigure(c, weight=1, uniform="digits")
+            reference.rowconfigure(r, weight=1, uniform="hands")
+            panel = self._panel(reference, WHITE)
+            panel.grid(row=r, column=c, sticky="nsew", padx=3, pady=3)
+            self._label(panel, str(number), 14, ORANGE_DARK, WHITE, bold=True,
+                        anchor="center", font_family=NUMBERS).pack(fill="x")
+            self._label(panel, hand_hint(number), 9, INK, WHITE, anchor="center",
+                        justify="center", wraplength=134).pack(side="bottom", fill="x", pady=4)
+            try:
+                from PIL import Image, ImageTk
+                with Image.open(MANIFEST.parent / f"digit_{number}.png") as image:
+                    image.thumbnail((142, 70))
+                    photo = ImageTk.PhotoImage(image, master=self.root)
+                self.guide_photos.append(photo)
+                self._label(panel, image=photo, anchor="center", bg=WHITE).pack(fill="both", expand=True)
+            except (ImportError, OSError, ValueError, tk.TclError):
+                self._label(panel, "图例缺失", 9, ALERT, WHITE, anchor="center").pack(fill="x")
+        self._switch_guide(0)
+
         bottom = tk.Frame(page, bg=PAPER)
         bottom.pack(fill="x", pady=(10, 0))
         self._button(bottom, "立即试响  →", lambda: self._trial(use_saved=True), "ink").pack(side="right")
-        self._label(bottom, "站在镜头前，让双肩和双手都留在画面里。", 10, MUTED).pack(side="left", pady=3)
+        self._label(bottom, "举手用双手，数字与图片只用一只手。重复数字先移开手。", 10, MUTED).pack(side="left", pady=3)
+
+    def _switch_guide(self, index):
+        self.guides[index].tkraise()
+        for n, button in enumerate(self.guide_buttons):
+            button.configure(bg=LIME if n == index else WHITE)
 
     def _paint_pose(self, event, raised):
         canvas, w, h = event.widget, event.width, event.height
@@ -391,37 +526,125 @@ class AlarmApp:
                     bold=True).pack(anchor="w", pady=(0, 9))
         self._line(video, "#645750")
         if self.demo:
+            self.keypad = tk.Frame(video, bg=PREVIEW)
+            for i in range(10):
+                self.keypad.columnconfigure(i % 5, weight=1, uniform="key")
+                self._button(self.keypad, str(i), lambda d=i: self._demo_digit(d)).grid(
+                    row=i // 5, column=i % 5, padx=3, pady=3, sticky="ew")
+            self._button(self.keypad, "移开手", lambda: self._demo_digit(None), "lime").grid(
+                row=2, column=0, columnspan=5, padx=3, pady=3, sticky="ew")
             Illustration(video, "move", bg=PREVIEW).pack(fill="both", expand=True, pady=(8, 4))
         self.preview = self._label(video, bg=PREVIEW, color=WHITE, anchor="center", justify="center")
         self.preview.pack(fill="both", expand=not self.demo, pady=(3, 0))
 
         card = self._panel(page, LILAC, padx=15, pady=13)
         card.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        actions = tk.Frame(card, bg=LILAC)
+        actions.pack(side="bottom", fill="x", pady=(6, 0))
+        self.stop_button = self._button(actions, "手动停止", lambda: self._finish("stopped"))
+        self.stop_button.pack(side="left")
+        if self.demo:
+            self.simulate_button = self._button(actions, "模拟完成一次", self._simulate, "lime")
         self.challenge_source = tk.StringVar()
         self._label(card, size=10, color=MUTED, bg=LILAC,
                     textvariable=self.challenge_source).pack(anchor="w")
-        DisplayText(card, "Let's move!", size=56, height=65, bg=LILAC, fg=INK).pack(fill="x")
+        self.challenge_title = DisplayText(card, size=50, height=56, bg=LILAC, fg=INK)
+        self.challenge_title.pack(fill="x")
         self.progress_text = tk.StringVar()
-        self.progress_display = DisplayText(card, size=73, height=71, bg=LILAC, fg=ORANGE_DARK)
+        self.progress_display = DisplayText(card, size=62, height=60, bg=LILAC, fg=ORANGE_DARK)
         self.progress_display.pack(fill="x")
-        self.bar = tk.Canvas(card, height=17, bg=LILAC, highlightthickness=0)
-        self.bar.pack(fill="x", pady=(2, 10))
+        self.bar = tk.Canvas(card, height=15, bg=LILAC, highlightthickness=0)
+        self.bar.pack(fill="x", pady=(2, 8))
+        self.feedback = tk.StringVar()
+        self._label(video, textvariable=self.feedback, size=10, color=LIME,
+                    bg=PREVIEW, anchor="center").pack(side="bottom", fill="x", before=self.preview)
+        self.task_panel = tk.Frame(card, bg=LILAC)
+        self.task_panel.pack(fill="x")
+        self.digit_tiles = []
+        for i in range(6):
+            self.task_panel.columnconfigure(i, weight=1, uniform="digits")
+            tile = self._label(self.task_panel, size=19, font_family=NUMBERS,
+                               anchor="center", bold=True, pady=4)
+            self.digit_tiles.append(tile)
+        self.target_image = self._label(self.task_panel, bg=LILAC, anchor="center")
         self.prompt = tk.StringVar()
-        self._label(card, size=14, bg=LILAC, bold=True, textvariable=self.prompt,
-                    wraplength=239).pack(anchor="w", pady=(0, 4))
-        self._label(card, "按按钮模拟计数。" if self.demo
-                    else "让双肩和双手入镜；动作到位后稍停。",
-                    9, MUTED, LILAC, wraplength=234).pack(anchor="w", pady=(0, 6))
+        self.hint = tk.StringVar()
+        self._label(card, size=13, bg=LILAC, bold=True, textvariable=self.prompt,
+                    wraplength=252).pack(anchor="w", pady=(4, 2))
+        self._label(card, textvariable=self.hint, size=10, color=MUTED, bg=LILAC,
+                    wraplength=252).pack(anchor="w")
+        self.digit_example = self._label(card, bg=LILAC, anchor="center")
+        self.guide_digit = None
+        self.pose_art = Illustration(card, "move", bg=LILAC)
 
-        actions = tk.Frame(card, bg=LILAC)
-        actions.pack(side="bottom", fill="x", pady=(6, 0))
-        self._button(actions, "手动停止", lambda: self._finish("stopped")).pack(side="left")
+    def _configure_task(self):
+        session = self.session
+        mode = session.mode
+        self.feedback.set("")
+        self.challenge_title.set_text({
+            POSE: "Let's move!", DIGITS: "Six in a row.", PICTURE: "Match it!",
+        }[mode])
+        for tile in self.digit_tiles:
+            tile.grid_remove()
+        self.target_image.grid_remove()
+        self.target_image.configure(image="")
+        self.card_photo = None
+        self.pose_art.pack_forget()
+        self.digit_example.pack_forget()
+        self.guide_digit = None
         if self.demo:
-            self._button(actions, "模拟完成一次", self._simulate, "lime").pack(
-                side="left", padx=(7, 0),
-            )
-        else:
-            Illustration(card, "move", bg=LILAC).pack(fill="both", expand=True, pady=(3, 0))
+            self.keypad.pack_forget()
+            self.simulate_button.pack_forget()
+            if mode == POSE:
+                self.simulate_button.pack(side="left", padx=(7, 0))
+            else:
+                self.keypad.pack(side="bottom", fill="x", before=self.preview, pady=(5, 0))
+        if mode == POSE:
+            self.hint.set("按按钮模拟计数。" if self.demo else "让双肩和双手入镜，动作到位后稍停。")
+            if not self.demo:
+                self.pose_art.pack(fill="both", expand=True, pady=(3, 0))
+        elif mode == DIGITS:
+            for i, tile in enumerate(self.digit_tiles):
+                tile.configure(text=str(session.task.sequence[i]))
+                tile.grid(row=0, column=i, sticky="ew", padx=2, pady=6)
+            self._update_tiles()
+        elif session.task:
+            from PIL import Image, ImageTk
+            with Image.open(session.task.card.image) as picture:
+                picture.thumbnail((258, 128))
+                self.card_photo = ImageTk.PhotoImage(picture, master=self.root)
+            self.target_image.configure(image=self.card_photo)
+            self.target_image.grid(row=0, column=0, columnspan=6, sticky="ew", pady=3)
+            self.hint.set("只用一只手，保持片刻。")
+
+    def _update_tiles(self):
+        task = self.session.task
+        for i, tile in enumerate(self.digit_tiles):
+            active = i == task.current_index
+            tile.configure(bg=INK if active else LIME if i < task.current_index else WHITE,
+                           fg=WHITE if active else INK)
+        if task.complete:
+            return
+        digit = task.sequence[task.current_index]
+        if self.guide_digit == digit:
+            return
+        self.guide_digit = digit
+        self.hint.set(hand_hint(digit) + "。")
+        # 数字模式配图只用于教学，图片缺失时仍能按文字挑战。
+        try:
+            from PIL import Image, ImageTk
+            with Image.open(MANIFEST.parent / f"digit_{digit}.png") as picture:
+                picture.thumbnail((228, 112))
+                self.example_photo = ImageTk.PhotoImage(picture, master=self.root)
+            self.digit_example.configure(image=self.example_photo)
+            self.digit_example.pack(fill="both", expand=True, pady=4)
+        except (ImportError, OSError, ValueError, tk.TclError):
+            self.digit_example.pack_forget()
+
+    def _demo_digit(self, digit):
+        if self.demo and self.session and self.session.outcome is None:
+            self.session.simulate_digit(digit)
+            self._render_session()
 
     def _build_result(self):
         page = self._page("result")
@@ -455,13 +678,14 @@ class AlarmApp:
         Illustration(artwork, "sunrise", bg=PINK, fill=True).pack(fill="both", expand=True)
         footer = tk.Frame(artwork, bg=LIME, padx=12, pady=7)
         footer.pack(fill="x", side="bottom")
-        self._label(footer, "本轮完成次数", size=10, bg=LIME).pack(side="left")
+        self._label(footer, "本轮进度", size=10, bg=LIME).pack(side="left")
         self.result_reps = tk.StringVar()
         self._label(footer, size=17, bg=LIME, bold=True, font_family=NUMBERS,
                     textvariable=self.result_reps).pack(side="right")
 
     def _show_settings(self):
         self._open_navigation("alarms")
+
     def _refresh_schedule(self):
         alarms = sorted(self.settings.alarms, key=lambda alarm: alarm.scheduled_at)
         self.alarm_status.set(f"待响铃闹钟（{len(alarms)}）" if alarms else "暂无待响铃闹钟")
@@ -469,13 +693,13 @@ class AlarmApp:
             first = alarms[0]
             self.home_alarm.set(first.scheduled_at.strftime("下一次响铃  %H:%M"))
             self.home_detail.set(
-                f"{first.scheduled_at:%m月%d日}   ·   {first.target_count} 次动作"
+                f"{first.scheduled_at:%m月%d日}   ·   {first.goal}"
                 f"   ·   共 {len(alarms)} 条待响铃",
             )
             self.empty_alarms.place_forget()
         else:
             self.home_alarm.set("暂无待响铃闹钟")
-            self.home_detail.set("在闹钟管理中设置响铃时间和动作次数。")
+            self.home_detail.set("前往闹钟管理，选择时间和解锁模式。")
             self.empty_alarms.place(relx=0.5, rely=0.52, anchor="center")
         selected = self.alarm_list.selection()
         for row in self.alarm_list.get_children():
@@ -483,7 +707,8 @@ class AlarmApp:
         for i, alarm in enumerate(alarms):
             self.alarm_list.insert(
                 "", "end", iid=alarm.alarm_id,
-                values=(alarm.scheduled_at.strftime("%m月%d日  %H:%M"), f"{alarm.target_count} 次"),
+                values=(alarm.scheduled_at.strftime("%m月%d日  %H:%M"), alarm.goal,
+                        TONES[alarm.ringtone][0]),
                 tags=("even" if i % 2 else "odd",),
             )
         if selected and self.alarm_list.exists(selected[0]):
@@ -507,12 +732,15 @@ class AlarmApp:
         alarm = self._selected_alarm()
         if alarm is None:
             return
+        self._stop_preview()
         self.editing_alarm_id = alarm.alarm_id
+        self.tone_menu.set(TONES[alarm.ringtone][0])
         self.time_value.set(alarm.scheduled_at.strftime("%H:%M"))
         self.count_value.set(str(alarm.target_count))
+        self._set_mode(alarm.challenge_mode)
         self.form_title.set("修改闹钟")
         self.save_button.configure(text="保存修改")
-        self.cancel_edit_button.pack(anchor="w", pady=(9, 0))
+        self.cancel_edit_button.pack(side="left", padx=(5, 0))
         when = alarm.scheduled_at.strftime("%m月%d日 %H:%M")
         self.note.set(f"正在修改 {when} 的闹钟。")
 
@@ -524,8 +752,11 @@ class AlarmApp:
         self.note.set("")
 
     def _cancel_edit(self):
+        self._stop_preview()
+        self.tone_menu.set(TONES[self.settings.ringtone][0])
         self.time_value.set(self.settings.time_text)
         self.count_value.set(str(self.settings.target_count))
+        self._set_mode(self.settings.challenge_mode)
         self._leave_edit_mode()
 
     def _save(self, settings):
@@ -539,10 +770,12 @@ class AlarmApp:
         return True
 
     def _schedule(self):
+        self._stop_preview()
         alarm_id = self.editing_alarm_id
         try:
             updated = self.settings.schedule(
                 self.time_value.get(), self.count_value.get(), datetime.now(), alarm_id,
+                self.challenge_mode.get(), self._selected_tone(),
             )
         except ValueError as error:
             self.note.set(str(error))
@@ -554,41 +787,60 @@ class AlarmApp:
             self.note.set("闹钟已修改。" if alarm_id else "已添加一条闹钟。")
 
     def _cancel_selected(self):
+        self._stop_preview()
         alarm = self._selected_alarm()
         if alarm is not None and self._save(self.settings.remove(alarm.alarm_id)):
             self.note.set("已取消选中的闹钟。")
 
     def _trial(self, use_saved=False):
-        if use_saved:
-            self._start(self.settings.target_count)
-            return
-        try:
-            _, target = validate_alarm("00:00", self.count_value.get())
-        except ValueError as error:
-            self.note.set(str(error))
-            return
-        self._start(target)
+        mode = self.settings.challenge_mode if use_saved else self.challenge_mode.get()
+        target = self.settings.target_count
+        if mode == POSE and not use_saved:
+            try:
+                _, target = validate_alarm("00:00", self.count_value.get())
+            except ValueError as error:
+                self.note.set(str(error))
+                return
+        ringtone = self.settings.ringtone if use_saved else self._selected_tone()
+        self._start(target, mode=mode, ringtone=ringtone)
 
-    def _start(self, target, alarm=None):
+    def _start(self, target, alarm=None, mode=POSE, ringtone=DEFAULT_TONE):
         if self.session is not None and not self.session.can_leave:
             return
+        self._stop_preview()
+        if alarm is not None:
+            # 到点时若下拉列表还展开着，先将鼠标焦点还给挑战页。
+            if self.tone_menu.instate(["pressed"]):
+                self.tone_menu.tk.call("ttk::combobox::Unpost", self.tone_menu)
+            mode = alarm.challenge_mode
+            ringtone = alarm.ringtone
         self.photo = None
-        text = "点击「模拟完成一次」推进计数" if self.demo else "正在等待摄像头画面…"
+        text = "正在等待摄像头画面…"
+        if self.demo:
+            text = "点击「模拟完成一次」推进计数" if mode == POSE else "点击数字模拟手势，重复时先点「移开手」"
         self.preview.configure(image="", text=text)
-        self.session = Challenge(self.factory, target, self.demo)
+        factory = self.factory if mode == POSE else self.gesture_factory
+        self.session = Challenge(factory, target, self.demo, mode=mode)
         self.shown_outcome = None
-        self.challenge_source.set(
-            alarm.scheduled_at.strftime("预定闹钟  %H:%M") if alarm is not None else "立即试响"
-        )
-        self.progress_text.set(f"0 / {target}")
+        source = alarm.scheduled_at.strftime("预定闹钟  %H:%M") if alarm else "立即试响"
+        self.challenge_source.set(f"{source}    /    {MODES[mode]}")
+        try:
+            self._configure_task()
+        except (OSError, ValueError, tk.TclError) as error:
+            self.session.finish("error", f"手势图显示失败。{error}")
+        if self.session.outcome:
+            self._render_session()
+            return
+        self.progress_text.set(f"0 / {self.session.target}")
         self.progress_display.set_text(self.progress_text.get())
         self.prompt.set("模拟模式已开启" if self.demo else self.session.prompt)
         self._select_page("challenge", locked=True)
         self.ringing = True
-        self.note.set(self.sound.start())
+        self.note.set(self.sound.start(ringtone))
 
     def _simulate(self):
-        self.session.simulate_rep()
+        if self.session:
+            self.session.simulate_rep()
 
     def _finish(self, outcome):
         if self.session is not None:
@@ -615,7 +867,14 @@ class AlarmApp:
         if session.outcome is None:
             self.progress_text.set(f"{session.count} / {session.target}")
             self.progress_display.set_text(self.progress_text.get())
-            self.prompt.set("模拟计数" if self.demo else session.prompt)
+            self.prompt.set("模拟计数" if self.demo and session.mode == POSE else session.prompt)
+            if session.mode == DIGITS:
+                self._update_tiles()
+            if session.task:
+                if session.task.need_release:
+                    self.feedback.set("请让手完全离开画面，等提示变化后再伸手")
+                else:
+                    self.feedback.set(session.task.feedback or "一只手入镜，保持手势稳定")
             width = max(1, self.bar.winfo_width())
             self.bar.delete("all")
             self.bar.create_rectangle(0, 2, width, 14, fill=WHITE, outline=BORDER)
@@ -636,6 +895,10 @@ class AlarmApp:
             self.preview.configure(image="", text="")
             self.photo = None
             count = f"已完成 {session.count} / {session.target} 次"
+            if session.mode == DIGITS:
+                count = f"数字手势已完成 {session.count} / 6 位"
+            elif session.mode == PICTURE and session.task:
+                count = f"图片目标「{session.task.card.name}」"
             if session.outcome == "completed":
                 self.result_title.set("挑战完成")
                 self.result_detail.set(f"{count}，闹钟已自动关闭。")
@@ -702,6 +965,7 @@ class AlarmApp:
             self.note.set(note)
 
     def close(self):
+        self._stop_preview()
         if self.session is None or self.session.ready_to_close:
             self._silence()
             if self._next_tick is not None:
