@@ -15,7 +15,8 @@ from .sound import DEFAULT_TONE, valid_tone
 POSE = "pose_count"
 DIGITS = "digit_sequence"
 PICTURE = "image_match"
-MODES = {POSE: "动作计数", DIGITS: "数字手势", PICTURE: "图片手势"}
+TWO_HAND = "two_hand"
+MODES = {POSE: "动作计数", DIGITS: "数字手势", PICTURE: "图片手势", TWO_HAND: "双手手势"}
 
 
 def validate_mode(mode):
@@ -46,6 +47,8 @@ class ScheduledAlarm:
     def goal(self):
         if self.challenge_mode == POSE:
             return f"举手 {self.target_count} 次"
+        if self.challenge_mode == TWO_HAND:
+            return "双手 · 随机"
         return "数字 · 6 位" if self.challenge_mode == DIGITS else "图片 · 1 张"
 
 
@@ -170,7 +173,25 @@ class SettingsStore:
             temporary.unlink(missing_ok=True)
 
 
-def settings_path(demo):
+def settings_path(demo, *, legacy=False):
     folder = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".xingdong")
     name = "demo-settings.json" if demo else "settings.json"
+    if not legacy:
+        name = name.replace(".json", "-v3.json")
     return folder / "XingDong" / name
+
+
+def load_app_settings(demo):
+    """2.0 无法识别新模式。首次启动复制旧设置，此后两个版本分别存储。"""
+    store = SettingsStore(settings_path(demo))
+    legacy = SettingsStore(settings_path(demo, legacy=True))
+    if not store.path.exists() and legacy.path.is_file():
+        previous, note = legacy.load()
+        if not note:
+            try:
+                store.save(previous)
+            except OSError:
+                note = "旧闹钟已读取，3.0 配置暂时无法保存。"
+        return store, previous, note
+    settings, note = store.load()
+    return store, settings, note

@@ -6,7 +6,7 @@ from time import monotonic
 from .gesture_stream import GestureStream
 
 from .gesture_tasks import GestureTask, pick_card
-from .settings import POSE, DIGITS, PICTURE, validate_mode
+from .settings import POSE, DIGITS, PICTURE, TWO_HAND, validate_mode
 
 
 STAGE_TEXT = {
@@ -125,7 +125,11 @@ class Challenge:
         self._deadline = monotonic() + 15
         self._cleanup = None
         self.mode = validate_mode(mode)
+        self.two_progress = None
+        self.hand_count = 0
         self.task = None
+        if mode == TWO_HAND:
+            self.target = 1
         self._startup = None
         try:
             if mode == DIGITS:
@@ -168,8 +172,15 @@ class Challenge:
             self.frame = None
 
     def simulate_rep(self):
-        if self.demo and not self.task and self._counter is not None and self.outcome is None:
-            self._counter.increment()
+        if self.demo and self._counter is not None and self.outcome is None:
+            if self.mode == TWO_HAND:
+                self._counter.holding = True
+            elif self.mode == POSE:
+                self._counter.increment()
+
+    def displayed(self, index):
+        if self.mode == TWO_HAND and self.outcome is None and self._counter is not None:
+            self._counter.displayed(index)
 
     def simulate_digit(self, digit):
         if self.demo and self.task and self._counter is not None and self.outcome is None:
@@ -242,6 +253,9 @@ class Challenge:
             error_code = str(result["error"])
             self.finish("error", ERROR_TEXT.get(error_code, f"识别出错。\n{error_code}"))
             return
+        if self.mode == TWO_HAND:
+            self._read_two_hands(result)
+            return
         if not self.task:
             self.count = result["count"]
             if result["completed"] and self.count >= self.target:
@@ -265,3 +279,19 @@ class Challenge:
                 self.finish("completed")
         else:
             self.prompt = STAGE_TEXT.get(result["stage"], "请根据动作提示操作")
+
+    def _read_two_hands(self, result):
+        self.two_progress = progress = result["progress"]
+        if progress is not None:
+            self.target = len(progress.sequence)
+            self.count = progress.index
+            if progress.completed:
+                self.finish("completed")
+                return
+        if not result["running"]:
+            self.finish("error", ERROR_TEXT["ENDED_EARLY"])
+            return
+        self.hand_count = result["hand_count"]
+        self.frame = result["frame"]
+        if self.frame is None and not self.demo and monotonic() >= self._deadline:
+            self.finish("error", ERROR_TEXT["CAMERA_TIMEOUT"])

@@ -11,7 +11,9 @@ from .challenge import (
     Challenge, DemoCounter, DemoGesture, ERROR_TEXT, load_pose_counter, load_gesture_counter,
 )
 from .gesture_tasks import MANIFEST, hand_hint
-from .settings import MODES, POSE, DIGITS, PICTURE, SettingsStore, settings_path, validate_alarm
+from .settings import MODES, POSE, DIGITS, PICTURE, TWO_HAND, load_app_settings, validate_alarm
+from .two_hand_stream import DemoTwoHands, TwoHandStream
+from .two_hand_view import ReferencePhoto, tip_for
 from .sound import AlarmSound, DEFAULT_TONE, TONES
 
 
@@ -41,8 +43,12 @@ class AlarmApp:
         self.factory = factory or (DemoCounter if demo else lambda: load_pose_counter(camera_index))
         self.gesture_factory = DemoGesture if demo else lambda: load_gesture_counter(camera_index)
         self.sound = sound or AlarmSound(root)
-        self.store = store or SettingsStore(settings_path(demo))
-        self.settings, startup_note = self.store.load()
+        self.two_hand_factory = DemoTwoHands if demo else lambda mode: TwoHandStream(camera_index, mode)
+        if store is None:
+            self.store, self.settings, startup_note = load_app_settings(demo)
+        else:
+            self.store = store
+            self.settings, startup_note = store.load()
         self.session = None
         self.photo = None
         self.close_deadline = None
@@ -52,7 +58,7 @@ class AlarmApp:
         self.editing_alarm_id = None
         self._next_tick = None
 
-        root.title("醒动 2.0 · 动作解锁闹钟")
+        root.title("醒动 3.0")
         width = max(860, min(1110, root.winfo_screenwidth() - 70))
         height = max(600, min(702, root.winfo_screenheight() - 110))
         root.geometry(f"{width}x{height}")
@@ -197,7 +203,7 @@ class AlarmApp:
         self.date_text = tk.StringVar()
         self._label(left, size=11, color=MUTED, bg=WHITE,
                     textvariable=self.date_text).pack(anchor="w", pady=(2, 5))
-        self._label(left, "举手、比数字或模仿手势，选一种方式醒来。", 10, MUTED, WHITE, wraplength=340).pack(anchor="w")
+        self._label(left, "举手、比数字，或用单手和双手模仿图中的动作。", 10, MUTED, WHITE, wraplength=340).pack(anchor="w")
         actions = tk.Frame(left, bg=WHITE)
         actions.pack(anchor="w", pady=(13, 0))
         self._button(actions, "设置闹钟  →", self._show_settings, "orange").pack(side="left")
@@ -262,10 +268,10 @@ class AlarmApp:
         modes = tk.Frame(form, bg=PEACH)
         modes.pack(fill="x", pady=(2, 8))
         for index, (key, title) in enumerate(MODES.items()):
-            modes.columnconfigure(index, weight=1, uniform="mode")
+            modes.columnconfigure(index % 2, weight=1, uniform="mode")
             button = self._button(modes, title, lambda k=key: self._set_mode(k))
-            button.configure(padx=1, pady=6, font=(FONT, 10, "bold"))
-            button.grid(row=0, column=index, sticky="ew", padx=(0, 3))
+            button.configure(padx=1, pady=3, font=(FONT, 10, "bold"))
+            button.grid(row=index // 2, column=index % 2, sticky="ew", padx=2, pady=2)
             self.mode_buttons[key] = button
 
         fields = tk.Frame(form, bg=PEACH)
@@ -348,12 +354,14 @@ class AlarmApp:
             self.count_input.grid()
         else:
             self.count_input.grid_remove()
-            self.fixed_goal.configure(text="随机 6 位" if mode == DIGITS else "随机 1 张")
+            goals = {DIGITS: "随机 6 位", PICTURE: "随机 1 张", TWO_HAND: "随机挑战"}
+            self.fixed_goal.configure(text=goals[mode])
             self.fixed_goal.grid()
         self.mode_hint.set({
             POSE: "举手再放下算 1 次，可设置 1 至 99 次。",
             DIGITS: "按顺序比数字，遇到重复数字先移开手。",
             PICTURE: "响铃后抽一张图，照着摆出单手手势。",
+            TWO_HAND: "90% 抽到单个手势，10% 挑战 LOVE。",
         }[mode])
 
     def _build_alarm_list(self, parent):
@@ -420,12 +428,13 @@ class AlarmApp:
         row = tk.Frame(page, bg=PAPER)
         row.pack(fill="x", pady=(0, 8))
         self.guide_buttons = []
-        for n, text in enumerate(("双手举起", "单手数字与图片")):
+        for n, text in enumerate(("双手举起", "单手数字与图片", "双手手势")):
             button = self._button(row, text, lambda i=n: self._switch_guide(i))
             button.configure(pady=4)
             button.pack(side="left", padx=(0, 7))
             self.guide_buttons.append(button)
-        self._label(row, "数字、图片模式均只需一只手", 9, MUTED).pack(side="right")
+        self.guide_footer = tk.Frame(page, bg=PAPER)
+        self.guide_footer.pack(side="bottom", fill="x", pady=(10, 0))
         guide = tk.Frame(page, bg=PAPER)
         guide.pack(fill="both", expand=True)
         guide.columnconfigure(0, weight=1)
@@ -483,15 +492,86 @@ class AlarmApp:
                 self._label(panel, image=photo, anchor="center", bg=WHITE).pack(fill="both", expand=True)
             except (ImportError, OSError, ValueError, tk.TclError):
                 self._label(panel, "图例缺失", 9, ALERT, WHITE, anchor="center").pack(fill="x")
+        duo = tk.Frame(guide, bg=PAPER)
+        duo.grid(row=0, column=0, sticky="nsew")
+        self.guides.append(duo)
+        self.gallery = {}
+        self.guide_key = None
+        self.guide_bottom = bottom = tk.Frame(self.guide_footer, bg=PAPER)
+        self._button(bottom, "立即试响  →", lambda: self._trial(use_saved=True), "ink").pack(side="right")
+        self._label(bottom, "举手用双手，数字与图片只用一只手。重复数字先移开手。", 10, MUTED).pack(side="left")
+        self.duo_bottom = bottom = tk.Frame(self.guide_footer, bg=PAPER)
+        self.love_button = self._button(bottom, "试响 LOVE", lambda: self._try_hand("love"), "ink")
+        self.love_button.pack(side="right")
+        self.try_photo = self._button(bottom, "试响本图", lambda: self._try_hand(self.guide_key), "orange")
+        self.try_photo.pack(side="right", padx=8)
+        self._label(bottom, "单个手势保持 1 秒。LOVE 按顺序每步保持 0.8 秒。", 10, MUTED).pack(side="left")
         self._switch_guide(0)
 
-        bottom = tk.Frame(page, bg=PAPER)
-        bottom.pack(fill="x", pady=(10, 0))
-        self._button(bottom, "立即试响  →", lambda: self._trial(use_saved=True), "ink").pack(side="right")
-        self._label(bottom, "举手用双手，数字与图片只用一只手。重复数字先移开手。", 10, MUTED).pack(side="left", pady=3)
+    def _try_hand(self, key):
+        self._start(1, mode=TWO_HAND, ringtone=self.settings.ringtone, hand_mode=key)
+
+    def _build_gallery(self):
+        from two_hand_recognition.recognizer import ASSETS, ITEMS
+
+        duo = self.guides[2]
+        duo.columnconfigure(0, weight=5, uniform="photo")
+        duo.columnconfigure(1, weight=6, uniform="photo")
+        duo.rowconfigure(0, weight=1)
+        example = self._panel(duo, WHITE, padx=12, pady=9)
+        example.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        self.photo_name = self._label(example, size=14, bg=WHITE, bold=True, anchor="center")
+        self.photo_name.pack(fill="x")
+        self.photo_tip = self._label(example, bg=WHITE, color=MUTED, size=10, anchor="center",
+                                     justify="center", wraplength=315)
+        self.photo_tip.pack(side="bottom", fill="x")
+        self.guide_image = ReferencePhoto(example, WHITE)
+        self.guide_image.pack(fill="both", expand=True, pady=6)
+        menu = self._panel(duo, LILAC, padx=11, pady=8)
+        menu.grid(row=0, column=1, sticky="nsew")
+        DisplayText(menu, "Two hands", size=35, height=40, bg=LILAC, fg=INK,
+                    face="Caveat", center=True).pack(fill="x")
+        rows = tk.Frame(menu, bg=LILAC)
+        rows.pack(fill="both", expand=True)
+        for i, item in enumerate(ITEMS):
+            key = item["id"]
+            text = f'{i+1:02}   {item["name"]}'
+            button = self._button(rows, text, lambda k=key: self._choose_photo(k))
+            button.configure(font=(FONT, 10, "bold"), anchor="w", padx=10, pady=0)
+            row, col = divmod(i, 2)
+            rows.columnconfigure(col, weight=1, uniform="choice")
+            rows.rowconfigure(row, weight=1, uniform="item")
+            button.grid(row=row, column=col, padx=3, pady=2, sticky="nsew")
+            self.gallery[key] = (button, text, ASSETS / item["image"])
+        self._choose_photo(next(iter(self.gallery)))
+
+    def _choose_photo(self, key):
+        self.guide_key = key
+        for name, (button, _, _) in self.gallery.items():
+            button.configure(bg=LIME if name == key else WHITE)
+        _, title, path = self.gallery[key]
+        self.photo_name.configure(text=title)
+        try:
+            self.guide_image.show(path)
+        except (OSError, ValueError, tk.TclError):
+            self.photo_tip.configure(text="参考图读取失败，请检查图片文件。")
+            self.try_photo.configure(state="disabled")
+        else:
+            self.photo_tip.configure(text=tip_for(key))
+            self.try_photo.configure(state="normal")
 
     def _switch_guide(self, index):
+        if index == 2 and not self.gallery:
+            try:
+                self._build_gallery()
+            except (ImportError, OSError, ValueError, KeyError, StopIteration) as error:
+                self.note.set(f"无法加载双手图例，请检查资源文件。{error}")
+                return
         self.guides[index].tkraise()
+        self.guide_bottom.pack_forget()
+        self.duo_bottom.pack_forget()
+        footer = self.duo_bottom if index == 2 else self.guide_bottom
+        footer.pack(fill="x")
         for n, button in enumerate(self.guide_buttons):
             button.configure(bg=LIME if n == index else WHITE)
 
@@ -548,6 +628,9 @@ class AlarmApp:
         self.challenge_source = tk.StringVar()
         self._label(card, size=10, color=MUTED, bg=LILAC,
                     textvariable=self.challenge_source).pack(anchor="w")
+        self._build_two_hand_card(card)
+        self.standard_panel = tk.Frame(card, bg=LILAC)
+        card = self.standard_panel
         self.challenge_title = DisplayText(card, size=50, height=56, bg=LILAC, fg=INK)
         self.challenge_title.pack(fill="x")
         self.progress_text = tk.StringVar()
@@ -577,12 +660,87 @@ class AlarmApp:
         self.guide_digit = None
         self.pose_art = Illustration(card, "move", bg=LILAC)
 
+    def _build_two_hand_card(self, card):
+        self.duo_panel = panel = tk.Frame(card, bg=LILAC)
+        self.duo_heading = DisplayText(panel, size=42, height=48, bg=LILAC, fg=INK)
+        self.duo_heading.pack(fill="x")
+        self.letters = tk.Frame(panel, bg=LILAC)
+        self.letter_tiles = []
+        for i in range(4):
+            tile = self._label(self.letters, bg=WHITE, font_family=NUMBERS, size=15,
+                               bold=True, anchor="center", pady=3)
+            tile.grid(row=0, column=i, sticky="ew", padx=2)
+            self.letters.columnconfigure(i, weight=1, uniform="letter")
+            self.letter_tiles.append(tile)
+        self.duo_target = self._label(panel, size=12, bg=LILAC, bold=True)
+        self.duo_target.pack(fill="x", pady=4)
+        self.duo_tip = self._label(panel, size=10, bg=LILAC, color=MUTED, wraplength=258)
+        self.duo_tip.pack(side="bottom", fill="x")
+        self.hold_bar = tk.Canvas(panel, height=11, bg=WHITE, highlightthickness=0)
+        self.hold_bar.pack(side="bottom", fill="x", pady=5)
+        self.hold_text = self._label(panel, size=11, bg=LILAC, bold=True)
+        self.hold_text.pack(side="bottom", fill="x")
+        self.duo_image = ReferencePhoto(panel, LILAC)
+        self.duo_image.pack(fill="both", expand=True, pady=(0, 6))
+
+    def _render_two_hands(self, session):
+        p = session.two_progress
+        if p is None:
+            return
+        from two_hand_recognition.recognizer import NAMES
+
+        if self.displayed_step != p.index:
+            self.duo_image.show(p.image_path)
+            love = len(p.sequence) > 1
+            self.duo_heading.set_text("LOVE" if love else "Two hands")
+            if love:
+                self.letters.pack(fill="x", before=self.duo_target)
+                for i, key in enumerate(p.sequence):
+                    tile = self.letter_tiles[i]
+                    tile.configure(text=NAMES[key][-1], fg=WHITE if i == p.index else INK,
+                                   bg=INK if i == p.index else LIME if i < p.index else WHITE)
+            self.duo_target.configure(text=f"{NAMES[p.target]}    ·    已完成 {p.index} / {len(p.sequence)}")
+            self.duo_tip.configure(text=tip_for(p.target))
+            self.displayed_step = p.index
+            self.root.after_idle(lambda: session.displayed(p.index))
+        self.progress_text.set(f"{p.index} / {len(p.sequence)}")
+        seconds = "0.8" if len(p.sequence) > 1 else "1"
+        self.hold_text.configure(text=f"保持 {seconds} 秒     {int(100*p.hold)}%")
+        self.hold_bar.delete("all")
+        self.hold_bar.create_rectangle(0, 0, self.hold_bar.winfo_width()*p.hold, 11,
+                                       fill=ORANGE, outline="")
+        label = NAMES.get(p.recognized, "未识别")
+        if p.recognized == p.target:
+            hint = "保持住"
+        elif p.hold:
+            hint = "已暂停，请恢复手势"
+        elif session.hand_count < 2:
+            hint = "请让双手同时入镜"
+        else:
+            hint = "请模仿右侧图片"
+        self.feedback.set(f"当前识别   {label}     ·     {hint}")
+        self._preview(session.frame)
+
     def _configure_task(self):
         session = self.session
         mode = session.mode
         self.feedback.set("")
+        self.standard_panel.pack_forget()
+        self.duo_panel.pack_forget()
+        if mode == TWO_HAND:
+            self.displayed_step = None
+            self.duo_panel.pack(fill="both", expand=True)
+            self.duo_heading.set_text("Two hands")
+            self.duo_target.configure(text="正在准备挑战…")
+            self.duo_image.show(None)
+            self.letters.pack_forget()
+            self.hold_bar.delete("all")
+            self.hold_text.configure(text="")
+            self.duo_tip.configure(text="")
+        else:
+            self.standard_panel.pack(fill="both", expand=True)
         self.challenge_title.set_text({
-            POSE: "Let's move!", DIGITS: "Six in a row.", PICTURE: "Match it!",
+            POSE: "Let's move!", DIGITS: "Six in a row.", PICTURE: "Match it!", TWO_HAND: "",
         }[mode])
         for tile in self.digit_tiles:
             tile.grid_remove()
@@ -595,7 +753,8 @@ class AlarmApp:
         if self.demo:
             self.keypad.pack_forget()
             self.simulate_button.pack_forget()
-            if mode == POSE:
+            if mode in (POSE, TWO_HAND):
+                self.simulate_button.configure(text="模拟保持" if mode == TWO_HAND else "模拟完成一次")
                 self.simulate_button.pack(side="left", padx=(7, 0))
             else:
                 self.keypad.pack(side="bottom", fill="x", before=self.preview, pady=(5, 0))
@@ -670,6 +829,7 @@ class AlarmApp:
         actions.pack(anchor="w")
         self.return_button = self._button(actions, "返回闹钟", self._show_settings, "orange")
         self.return_button.pack(side="left")
+        self.try_again = self._button(actions, "重新挑战", self._restart_challenge, "lime")
         self.retry_button = self._button(actions, "重试释放摄像头", self._retry_cleanup)
         AccentMark(card, bg=WHITE, ink="#cc6c8c").pack(fill="both", expand=True, pady=(6, 0))
 
@@ -804,7 +964,11 @@ class AlarmApp:
         ringtone = self.settings.ringtone if use_saved else self._selected_tone()
         self._start(target, mode=mode, ringtone=ringtone)
 
-    def _start(self, target, alarm=None, mode=POSE, ringtone=DEFAULT_TONE):
+    def _restart_challenge(self):
+        target, mode, ringtone, hand_mode = self.last_challenge
+        self._start(target, mode=mode, ringtone=ringtone, hand_mode=hand_mode)
+
+    def _start(self, target, alarm=None, mode=POSE, ringtone=DEFAULT_TONE, hand_mode="random"):
         if self.session is not None and not self.session.can_leave:
             return
         self._stop_preview()
@@ -818,8 +982,14 @@ class AlarmApp:
         text = "正在等待摄像头画面…"
         if self.demo:
             text = "点击「模拟完成一次」推进计数" if mode == POSE else "点击数字模拟手势，重复时先点「移开手」"
+            if mode == TWO_HAND:
+                text = "每一步点击一次「模拟保持」"
         self.preview.configure(image="", text=text)
         factory = self.factory if mode == POSE else self.gesture_factory
+        if mode == TWO_HAND:
+            factory = lambda: self.two_hand_factory(hand_mode)
+        self.last_challenge = (target, mode, ringtone, hand_mode)
+        self.try_again.pack_forget()
         self.session = Challenge(factory, target, self.demo, mode=mode)
         self.shown_outcome = None
         source = alarm.scheduled_at.strftime("预定闹钟  %H:%M") if alarm else "立即试响"
@@ -864,6 +1034,12 @@ class AlarmApp:
 
     def _render_session(self):
         session = self.session
+        if session.outcome is None and session.mode == TWO_HAND:
+            try:
+                self._render_two_hands(session)
+                return
+            except (ImportError, OSError, ValueError, TypeError, KeyError, tk.TclError) as error:
+                session.finish("error", f"无法显示双手挑战。{error}")
         if session.outcome is None:
             self.progress_text.set(f"{session.count} / {session.target}")
             self.progress_display.set_text(self.progress_text.get())
@@ -899,6 +1075,9 @@ class AlarmApp:
                 count = f"数字手势已完成 {session.count} / 6 位"
             elif session.mode == PICTURE and session.task:
                 count = f"图片目标「{session.task.card.name}」"
+            elif session.mode == TWO_HAND:
+                name = "LOVE" if session.target == 4 else "双手手势"
+                count = f"{name} 已完成 {session.count} / {session.target} 步"
             if session.outcome == "completed":
                 self.result_title.set("挑战完成")
                 self.result_detail.set(f"{count}，闹钟已自动关闭。")
@@ -916,6 +1095,8 @@ class AlarmApp:
 
         state = "normal" if session.can_leave else "disabled"
         self.return_button.configure(state=state)
+        if session.can_leave and session.outcome == "error" and not self.try_again.winfo_manager():
+            self.try_again.pack(side="left", padx=(8, 0))
         for button in self.nav_buttons.values():
             button.configure(state=state)
         if session.cleanup_error:

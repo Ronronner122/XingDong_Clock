@@ -6,9 +6,11 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 if __package__:
+    from .overlay import draw_hands
     from .challenge import Challenge, TwoHandSession, LOVE
     from .recognizer import IDS, ITEMS, NAMES, UNKNOWN, read_image
 else:
+    from overlay import draw_hands
     from challenge import Challenge, TwoHandSession, LOVE
     from recognizer import IDS, ITEMS, NAMES, UNKNOWN, read_image
 
@@ -16,7 +18,6 @@ EASY = {
     "heart_finger": "食指微弯，中指向下围心尖，可留小缝",
     "inverted_v": "双手各比剪刀手，斜向下，分开即可",
     "finger_heart": "两手各捏拇指和食指，朝上，不必交叉",
-    "finger_gun": "一手横指、拇指朝上，另一拳靠近手腕",
 }
 TITLE="XingDong 3.0"
 INK="#26223c"
@@ -29,7 +30,7 @@ def font(size):
     return ImageFont.truetype("msyh.ttc",size)
 
 
-@lru_cache(14)
+@lru_cache(len(IDS))
 def reference(key):
     img=Image.fromarray(cv2.cvtColor(read_image(ITEMS[IDS.index(key)]),cv2.COLOR_BGR2RGB))
     img.thumbnail((405,325),Image.Resampling.LANCZOS)
@@ -53,7 +54,7 @@ def render(frame,session,testing=False):
             draw.rounded_rectangle((x,13,x+64,61),12,fill=color)
             text(x+25,36,k,24,"white" if i<=p.index else INK)
     else:
-        text(882,38,f"手势图鉴    {IDS.index(target)+1:02} / 14",18,PURPLE)
+        text(882,38,f"手势图鉴    {IDS.index(target)+1:02} / {len(IDS)}",18,PURPLE)
     draw.rounded_rectangle((22,78,456,481),20,fill="white")
     img=reference(target)
     if target in EASY:
@@ -68,12 +69,7 @@ def render(frame,session,testing=False):
         draw.text((239,441),NAMES[target],anchor="mm",font=font(26),fill=INK)
     view=frame.copy()
     h,w=view.shape[:2]
-    for hand in session.hands:
-        pts=hand.astype(np.int32)
-        for j in (1,5,9,13,17):
-            cv2.polylines(view,[pts[[0,j,j+1,j+2,j+3]]],False,(135,240,136),2)
-        for q in pts:
-            cv2.circle(view,tuple(q),3,(255,255,255),-1)
+    draw_hands(view, session.hands)
     cv2.line(view,(w//2,0),(w//2,h),(179,168,203),1)
     ratio=min(582/w,403/h)
     preview=cv2.resize(view,(int(w*ratio),int(h*ratio)))

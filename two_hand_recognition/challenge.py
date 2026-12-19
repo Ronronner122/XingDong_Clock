@@ -61,7 +61,7 @@ class Challenge:
         self.last = now
         if not 0 <= dt <= .45:
             self._reset_hold()
-        # 这四个动作常被遮挡。暂时保留进度，但不把丢失时间算成命中。
+        # 部分动作容易被遮挡。暂时保留进度，但不把丢失时间算成命中。
         tolerant = p.target in FRAGILE
         if self.missing_since is not None and now-self.missing_since > .45:
             self._reset_hold()

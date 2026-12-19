@@ -556,3 +556,90 @@ class DesktopTests(unittest.TestCase):
         self.wait_for(lambda: session.can_leave)
         self.assertFalse(self.sound.playing)
         self.assertEqual(self.sound.stops, 1)
+
+    def test_two_hand_guide_and_love(self):
+        app = self.app
+        app._open_navigation("guide")
+        app.guide_buttons[2].invoke()
+        self.assertEqual(len(app.gallery), 12)
+        for button, _, _ in app.gallery.values():
+            button.invoke()
+            self.assertIsNotNone(app.guide_image.source)
+        app.love_button.invoke()
+        self.wait_for(lambda: app.session.two_progress is not None)
+        for index, letter in enumerate("love"):
+            self.assertEqual(app.session.two_progress.target, "letter_" + letter)
+            self.assertEqual(app.displayed_step, index)
+            self.assertTrue(self.sound.playing)
+            self.assertEqual(self.sound.stops, 0)
+            app.simulate_button.invoke()
+            self.wait_for(lambda: app.session.count == index + 1)
+        self.wait_for(lambda: app.session.can_leave)
+        self.assertEqual(app.session.outcome, "completed")
+        self.assertEqual(self.sound.stops, 1)
+        self.assertEqual(app.result_reps.get(), "4 / 4")
+
+    def test_two_hand_schedule_and_cancel(self):
+        from xingdong.settings import TWO_HAND
+        from xingdong.two_hand_stream import DemoTwoHands
+
+        app = self.app
+        app._show_settings()
+        app.mode_buttons[TWO_HAND].invoke()
+        app.tone_menu.set("雷达")
+        app.save_button.invoke()
+        alarm = self.store.load()[0].alarms[0]
+        self.assertEqual(alarm.challenge_mode, TWO_HAND)
+        app.alarm_list.selection_set(alarm.alarm_id)
+        app._edit_selected()
+        self.assertEqual(app.challenge_mode.get(), TWO_HAND)
+        app._cancel_edit()
+        calls = []
+
+        def factory(mode):
+            calls.append(mode)
+            return DemoTwoHands("heart")
+
+        app.two_hand_factory = factory
+        due = datetime.now() - timedelta(seconds=1)
+        pair = tuple(ScheduledAlarm(str(i), due, 3, TWO_HAND, alarm.ringtone) for i in range(2))
+        app._save(AlarmSettings(alarms=pair))
+        self.wait_for(lambda: app.session and app.session.two_progress is not None)
+        first = app.session
+        self.assertEqual(first.target, 1)
+        app.simulate_button.invoke()
+        self.wait_for(lambda: app.session is not first and app.session.two_progress is not None)
+        self.assertTrue(first.can_leave)
+        self.assertEqual(first.outcome, "completed")
+        self.assertEqual(app.session.two_progress.hold, 0)
+        self.assertTrue(self.sound.playing)
+        app.stop_button.invoke()
+        self.wait_for(lambda: app.session.can_leave)
+        self.assertEqual(app.session.outcome, "stopped")
+        self.assertEqual(self.sound.tones, ["radar", "radar"])
+        self.assertEqual(self.sound.stops, 2)
+        self.assertEqual(calls, ["random", "random"])
+        self.assertEqual(self.store.load()[0].alarms, ())
+
+    def test_two_hand_camera_error_and_retry(self):
+        from unittest.mock import Mock
+        from xingdong.two_hand_stream import DemoTwoHands
+        from xingdong.settings import TWO_HAND
+
+        app = self.app
+        failed = Mock()
+        failed.get_result.return_value = {"error": "CAMERA_READ_FAILED"}
+        app.two_hand_factory = Mock(side_effect=[failed, DemoTwoHands("heart")])
+        app._start(1, mode=TWO_HAND, hand_mode="heart")
+        self.wait_for(lambda: app.session.can_leave)
+        self.assertEqual(app.session.outcome, "error")
+        self.assertIn("摄像头画面已中断", app.result_detail.get())
+        self.assertFalse(self.sound.playing)
+        failed.stop.assert_called_once()
+        app.try_again.invoke()
+        self.wait_for(lambda: app.session.two_progress is not None)
+        self.assertEqual(app.session.two_progress.target, "heart")
+        self.assertTrue(self.sound.playing)
+        app.stop_button.invoke()
+        self.wait_for(lambda: app.session.can_leave)
+        self.assertEqual(self.sound.stops, 2)

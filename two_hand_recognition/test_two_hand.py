@@ -21,7 +21,7 @@ class MatchingTests(unittest.TestCase):
         cls.matcher=Matcher(cls.bank)
 
     def test_images(self):
-        self.assertEqual(len(set(IDS)),14)
+        self.assertEqual(len(set(IDS)),12)
         self.assertEqual(set(IDS),set(self.bank))
         for item in ITEMS:
             self.assertGreater(read_image(item).size,0)
@@ -62,7 +62,7 @@ class MatchingTests(unittest.TestCase):
                 p=p@np.array([[0,1],[-1,0]])
             return p*70
         for a,b,label in (("down","down","inverted_v"),("pinch","pinch","finger_heart"),
-                          ("point","fist","finger_gun"),("fist","fist",UNKNOWN),
+                          ("point","fist",UNKNOWN),("fist","fist",UNKNOWN),
                           ("down","pinch",UNKNOWN)):
             pair=np.array([make(a)+[350,240],make(b)*[-1,1]+[225,265]])
             for data in (pair,pair[::-1]*[-1,1]+[640,0]):
@@ -125,6 +125,15 @@ class GameTests(unittest.TestCase):
             self.assertEqual(Challenge(rng=rng).progress.sequence,(key,))
             rng.choice.assert_called_with(IDS)
 
+    def test_active_catalog(self):
+        self.assertEqual(tuple(item["image"][:2] for item in ITEMS),
+                         tuple(f"{i:02}" for i in range(1, 13)))
+        self.assertEqual({item["image"] for item in ITEMS},
+                         {photo.name for photo in ASSETS.glob("*.jpg")})
+        for removed in ("stacked_hands", "finger_gun"):
+            with self.assertRaises(ValueError):
+                Challenge(removed)
+
     def test_every_target(self):
         for key in IDS:
             game=Challenge(key)
@@ -154,7 +163,7 @@ class GameTests(unittest.TestCase):
         self.assertEqual(g.update(UNKNOWN,4.1).index,0)
 
     def test_brief_occlusion(self):
-        for key in ("heart_finger","finger_heart","inverted_v","finger_gun"):
+        for key in ("heart_finger","finger_heart","inverted_v"):
             game=Challenge(key)
             for i in range(7):
                 p=game.update(key,i/10)
@@ -183,12 +192,12 @@ class GameTests(unittest.TestCase):
             self.assertEqual(p.hold,0)
 
     def test_interrupt_near_finish(self):
-        g=Challenge("finger_gun")
+        g=Challenge("inverted_v")
         for i in range(10):
-            g.update("finger_gun",i/10)
+            g.update("inverted_v",i/10)
         self.assertFalse(g.update("roof",1).completed)
         self.assertEqual(g.update("roof",1.3).hold,0)
-        self.assertEqual(g.update("finger_gun",1.4).hold,0)
+        self.assertEqual(g.update("inverted_v",1.4).hold,0)
 
     def test_options(self):
         for args in (("bad",),("random",1.1),("random",-.1)):
