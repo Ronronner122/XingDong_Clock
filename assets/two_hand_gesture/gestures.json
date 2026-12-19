@@ -58,15 +58,5 @@
     "id": "finger_heart",
     "name": "双手指尖爱心",
     "image": "12_finger_heart.jpg"
-  },
-  {
-    "id": "stacked_hands",
-    "name": "双手叠放",
-    "image": "13_stacked_hands.jpg"
-  },
-  {
-    "id": "finger_gun",
-    "name": "双手比枪",
-    "image": "14_finger_gun.jpg"
   }
 ]

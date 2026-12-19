@@ -10,7 +10,7 @@ NAMES = {item["id"]: item["name"] for item in ITEMS}
 IDS = tuple(NAMES)
 UNKNOWN = "UNKNOWN"
 TIPS = [4, 8, 12, 16, 20]
-FRAGILE = frozenset(("heart_finger", "inverted_v", "finger_heart", "finger_gun"))
+FRAGILE = frozenset(("heart_finger", "inverted_v", "finger_heart"))
 
 
 def read_image(item):
@@ -148,23 +148,13 @@ def relaxed_pose(hands):
                  and max(hand[4,1], hand[8,1]) < -.84
                  and min(reach[0], distance(hand[4])) > 1.12
                  and reach[0] > reach[1:].mean()+.18)
-        # 14：识别横伸的食指和竖起的拇指，允许中指伸直或收拢。
-        point = (straight[0] and curled[2:].all() and abs(index[0]) > .44
-                 and abs(index[1]) < 1.25*abs(index[0])
-                 and hand[2,1]-hand[4,1] > .25 and distance(hand[4]-hand[8]) > .65)
-        fist = curled.all() and distance(hand[4]-hand[9]) < 1.05
-        flags.append((down, pinch, point, fist))
+        flags.append((down, pinch))
     if small_heart(p):
         return "heart_finger"
     if all(a[0] for a in flags):
         return "inverted_v"
     if all(a[1] for a in flags):
         return "finger_heart"
-    for i,j in ((0,1),(1,0)):
-        if flags[i][2] and flags[j][3]:
-            support = p[j,[0,5,9,13,17]].mean(axis=0)
-            if distance(support-p[i,0]) < 2.5*lengths.mean():
-                return "finger_gun"
     return UNKNOWN
 
 
